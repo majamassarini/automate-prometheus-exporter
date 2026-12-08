@@ -9,7 +9,13 @@ import pkgutil
 
 import home
 import prometheus_exporter.conf
-from prometheus_client import CollectorRegistry, Enum, Gauge, push_to_gateway
+from prometheus_client import (
+    CollectorRegistry,
+    Enum,
+    Gauge,
+    delete_from_gateway,
+    push_to_gateway,
+)
 
 sys.path.append("..")
 
@@ -28,7 +34,11 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
         self._job_name = job_name
         self._logger = logging.getLogger(__name__)
 
-        self._registry = CollectorRegistry()
+        # One registry per appliance, pushed to its own Pushgateway group
+        # (grouping key ``appliance``): a push replaces only that
+        # appliance's metrics, so the others keep their last value when the
+        # exporter restarts.
+        self._registries = {}
         self._enums = {}
         self._gauges = {}
         self._state_values_cache = {}
@@ -87,7 +97,15 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
         self._state_values_cache[appliance_class] = result
         return result
 
-    def _get_or_create_enum(self, metric_name, description, states):
+    def _registry(self, appliance_name):
+        """Return the registry of *appliance_name*, creating it if needed."""
+        if appliance_name not in self._registries:
+            self._registries[appliance_name] = CollectorRegistry()
+        return self._registries[appliance_name]
+
+    def _get_or_create_enum(
+        self, appliance_name, metric_name, description, states
+    ):
         """Get or create an Enum metric for the given *states*.
 
         The state is exported by name, as the value of the label named like
@@ -96,41 +114,64 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
         state index: a new state in automate-home only adds a label value,
         so nothing already recorded changes meaning.
         """
-        if metric_name not in self._enums:
-            self._enums[metric_name] = Enum(
+        key = (appliance_name, metric_name)
+        if key not in self._enums:
+            self._enums[key] = Enum(
                 metric_name,
                 description,
                 labelnames=["appliance"],
                 states=states,
-                registry=self._registry,
+                registry=self._registry(appliance_name),
             )
-        return self._enums[metric_name]
+        return self._enums[key]
 
-    def _get_or_create_gauge(self, metric_name, description):
-        """Get or create a Gauge metric."""
-        if metric_name not in self._gauges:
-            self._gauges[metric_name] = Gauge(
+    def _get_or_create_gauge(self, appliance_name, metric_name, description):
+        """Get or create a Gauge metric of *appliance_name*."""
+        key = (appliance_name, metric_name)
+        if key not in self._gauges:
+            self._gauges[key] = Gauge(
                 metric_name,
                 description,
                 labelnames=["appliance"],
-                registry=self._registry,
+                registry=self._registry(appliance_name),
             )
-        return self._gauges[metric_name]
+        return self._gauges[key]
 
-    def push_to_pushgateway(self):
-        """Push all metrics to the Prometheus Pushgateway."""
+    def _gateway_url(self):
+        return f"{self._pushgateway_host}:{self._pushgateway_port}"
+
+    def push_to_pushgateway(self, appliance_name):
+        """Push the metrics of *appliance_name* to its Pushgateway group.
+
+        The push replaces only the group ``job/<job>/appliance/<name>``:
+        the other appliances' groups, and their last values, stay as they
+        are.
+        """
         try:
-            gateway_url = f"{self._pushgateway_host}:{self._pushgateway_port}"
             push_to_gateway(
-                gateway_url,
+                self._gateway_url(),
                 job=self._job_name,
-                registry=self._registry,
+                registry=self._registry(appliance_name),
+                grouping_key={"appliance": appliance_name},
             )
             self._logger.debug(
-                f"Pushed metrics to Pushgateway at {gateway_url}"
+                f"Pushed {appliance_name} metrics to Pushgateway at "
+                f"{self._gateway_url()}"
             )
         except Exception as e:
             self._logger.error(f"Failed to push to Pushgateway: {e}")
+
+    def delete_job_wide_group(self):
+        """Delete the group keyed by the job only.
+
+        Earlier versions pushed every appliance to that one group. Its
+        series have the same labels as the per-appliance groups', so
+        Prometheus would scrape every series twice.
+        """
+        try:
+            delete_from_gateway(self._gateway_url(), job=self._job_name)
+        except Exception as e:
+            self._logger.error(f"Failed to delete the job-wide group: {e}")
 
     async def on_appliance_updated(self, new_appliance):
         appliance = self._home_resources.appliances.find(new_appliance.name)
@@ -145,6 +186,7 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
             current_value = appliance.state.VALUE
             if current_value in state_values:
                 enum_metric = self._get_or_create_enum(
+                    appliance.name,
                     f"{prefix}_state",
                     f"{appliance.__class__.__name__} state",
                     states=state_values,
@@ -162,6 +204,7 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
             if isinstance(event, float):
                 metric_name = f"{prefix}_float_value"
                 gauge = self._get_or_create_gauge(
+                    appliance.name,
                     metric_name,
                     f"{appliance.__class__.__name__} measurement",
                 )
@@ -173,6 +216,7 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
             elif isinstance(event, int) and not isinstance(event, bool):
                 metric_name = f"{prefix}_int_value"
                 gauge = self._get_or_create_gauge(
+                    appliance.name,
                     metric_name,
                     f"{appliance.__class__.__name__} measurement",
                 )
@@ -183,7 +227,7 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
                 )
 
         await asyncio.get_running_loop().run_in_executor(
-            None, self.push_to_pushgateway
+            None, self.push_to_pushgateway, appliance.name
         )
 
     async def on_performer_updated(self, performer, old_state, new_state):
@@ -231,6 +275,7 @@ if __name__ == "__main__":
         options.prometheus_exporter_job_name,
     )
 
+    on_redis_msg.delete_job_wide_group()
     loop.run_until_complete(resources.redis_gateway.connect())
     resources.redis_gateway.create_tasks(
         loop,
