@@ -31,7 +31,6 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
         self._registry = CollectorRegistry()
         self._enums = {}
         self._gauges = {}
-        self._state_index_gauges = {}
         self._state_values_cache = {}
 
     @staticmethod
@@ -89,7 +88,14 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
         return result
 
     def _get_or_create_enum(self, metric_name, description, states):
-        """Get or create an Enum metric for the given *states*."""
+        """Get or create an Enum metric for the given *states*.
+
+        The state is exported by name, as the value of the label named like
+        the metric (``home_sound_player_state{home_sound_player_state="Off"}``
+        is 1 for the current state, 0 for the others). There is no numeric
+        state index: a new state in automate-home only adds a label value,
+        so nothing already recorded changes meaning.
+        """
         if metric_name not in self._enums:
             self._enums[metric_name] = Enum(
                 metric_name,
@@ -110,22 +116,6 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
                 registry=self._registry,
             )
         return self._gauges[metric_name]
-
-    def _get_or_create_state_index_gauge(self, metric_name, description):
-        """Get or create a Gauge metric encoding the active state as a numeric index.
-
-        The index is the 0-based position of the state in the sorted list of
-        possible state values.  Grafana value mappings can then translate each
-        integer back to the human-readable state name.
-        """
-        if metric_name not in self._state_index_gauges:
-            self._state_index_gauges[metric_name] = Gauge(
-                metric_name,
-                description,
-                labelnames=["appliance"],
-                registry=self._registry,
-            )
-        return self._state_index_gauges[metric_name]
 
     def push_to_pushgateway(self):
         """Push all metrics to the Prometheus Pushgateway."""
@@ -148,8 +138,8 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
 
         prefix = self._metric_prefix(appliance)
 
-        # Export current state as an Enum metric when the appliance has
-        # meaningful named states (non-sensor appliances).
+        # Export the current state by name (an Enum metric) when the
+        # appliance has named states (non-sensor appliances).
         state_values = self._discover_state_values(appliance.__class__)
         if state_values:
             current_value = appliance.state.VALUE
@@ -162,17 +152,9 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
                 enum_metric.labels(appliance=appliance.name).state(
                     current_value
                 )
-                state_index = state_values.index(current_value)
-                index_gauge = self._get_or_create_state_index_gauge(
-                    f"{prefix}_state_index",
-                    f"{appliance.__class__.__name__} state index"
-                    f" (sorted states: {', '.join(state_values)})",
-                )
-                index_gauge.labels(appliance=appliance.name).set(state_index)
                 self._logger.info(
                     f"Updated {prefix}_state"
                     f'{{appliance="{appliance.name}"}} = {current_value}'
-                    f" (index {state_index})"
                 )
 
         # Export numeric measurements from float/int events (sensor appliances).
