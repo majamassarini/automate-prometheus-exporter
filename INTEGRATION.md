@@ -162,23 +162,39 @@ for event in new_state - old_state:
 
 ### 4. Metric Push
 
-Metrics are pushed to Pushgateway:
+Each appliance has its own registry, pushed to its own Pushgateway group
+(`job/automate_home/appliance/<name>`):
 
 ```python
+registry = self._registry("bedroom_thermometer")
 gauge = Gauge(
     "home_sensor_temperature_float_value",
     "Temperature in degrees Celsius",
     labelnames=["appliance"],
-    registry=self._registry
+    registry=registry
 )
 gauge.labels(appliance="bedroom_thermometer").set(22.5)
 
 push_to_gateway(
     "pushgateway:9091",
     job="automate_home",
-    registry=self._registry
+    registry=registry,
+    grouping_key={"appliance": "bedroom_thermometer"}
 )
 ```
+
+A push replaces the whole group it targets, so one group per appliance means
+a push replaces only that appliance's metrics. After the exporter restarts,
+every other appliance keeps its last value in the Pushgateway until it sends
+a new one; with a single group for all appliances, the first push wiped them
+(a sensor that only sends on change could be missing for hours).
+
+At startup the exporter deletes the group keyed by the job only, where
+earlier versions pushed every appliance: its series have the same labels as
+the per-appliance groups', and Prometheus would scrape them twice.
+
+The Pushgateway keeps its groups in memory: to keep the last values across a
+Pushgateway restart too, run it with `--persistence.file`.
 
 ### 5. Prometheus Scrape
 

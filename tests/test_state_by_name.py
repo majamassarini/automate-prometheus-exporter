@@ -25,7 +25,8 @@ def _exporter(appliance):
 def _samples(exporter):
     return [
         sample
-        for metric in exporter._registry.collect()
+        for registry in exporter._registries.values()
+        for metric in registry.collect()
         for sample in metric.samples
     ]
 
