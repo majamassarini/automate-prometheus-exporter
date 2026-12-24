@@ -64,10 +64,20 @@ node_name = prometheus-exporter
 other_nodes_names = brain
 ```
 
+The exporter reads no configuration files: it exports the appliances
+of the configuration the brain runs, as the brain publishes it in Redis
+under `config:<my_node_name>`. It waits for the brain at start, and
+follows each new revision. When a revision removes an appliance, or
+changes its type, the exporter deletes that appliance's Pushgateway
+group, so Prometheus stops scraping its last value. It also publishes
+the revision it runs under `config:<node_name>`, which `homectl status`
+shows.
+
 ### Configuration Options
 
 | Section | Option | Description | Example |
 |---------|--------|-------------|---------|
+| `[project]` | `my_node_name` | The brain, whose configuration is exported | `brain` |
 | `[project]` | `other_nodes_names` | Must include `prometheus-exporter` | `ws, prometheus-exporter` |
 | `[prometheus_exporter]` | `node_name` | Unique identifier for this exporter | `prometheus-exporter` |
 | `[prometheus_exporter]` | `other_nodes_names` | Other nodes to listen to (usually `brain`) | `brain` |

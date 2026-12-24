@@ -42,6 +42,8 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
         self._enums = {}
         self._gauges = {}
         self._state_values_cache = {}
+        # the type of each appliance of the configuration in use
+        self._types = {}
 
     @staticmethod
     def _metric_prefix(appliance):
@@ -173,6 +175,48 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
         except Exception as e:
             self._logger.error(f"Failed to delete the job-wide group: {e}")
 
+    def forget(self, appliance_name):
+        """Delete the Pushgateway group of *appliance_name*, and its
+        metrics: Prometheus stops scraping its series."""
+        self._registries.pop(appliance_name, None)
+        for metrics in (self._enums, self._gauges):
+            for key in [k for k in metrics if k[0] == appliance_name]:
+                del metrics[key]
+        try:
+            delete_from_gateway(
+                self._gateway_url(),
+                job=self._job_name,
+                grouping_key={"appliance": appliance_name},
+            )
+            self._logger.info(f"Deleted the metrics of {appliance_name}")
+        except Exception as e:
+            self._logger.error(
+                f"Failed to delete the metrics of {appliance_name}: {e}"
+            )
+
+    async def on_configuration_loaded(self, appliances):
+        """The brain published a new configuration: forget the appliances
+        it no longer has, and those whose type changed (their metrics
+        are named after the type).
+
+        *appliances* are the new configuration's, by collection.
+        """
+        types = {
+            appliance.name: type(appliance)
+            for collection in appliances.values()
+            for appliance in collection
+        }
+        gone = [
+            name
+            for name, kind in self._types.items()
+            if types.get(name) is not kind
+        ]
+        self._types = types
+        for name in gone:
+            await asyncio.get_running_loop().run_in_executor(
+                None, self.forget, name
+            )
+
     async def on_appliance_updated(self, new_appliance):
         appliance = self._home_resources.appliances.find(new_appliance.name)
         old_state, new_state = appliance.update(new_appliance)
@@ -235,6 +279,41 @@ class OnRedisMsg(home.builder.listener.OnRedisMsg):
         performer.execute(old_state, new_state)
 
 
+async def main(options):
+    """Export the appliances of the configuration the brain runs, as it
+    publishes it in Redis: no configuration file is read."""
+    resources = home.builder.listener.BrainResources(
+        None,
+        options.redis_host,
+        options.redis_port,
+        options.prometheus_exporter_node_name,
+        options.prometheus_exporter_other_nodes_names,
+        options.my_node_name,
+    )
+    on_redis_msg = OnRedisMsg(
+        resources,
+        options.prometheus_exporter_pushgateway_host,
+        options.prometheus_exporter_pushgateway_port,
+        options.prometheus_exporter_job_name,
+    )
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, on_redis_msg.delete_job_wide_group)
+
+    async def on_loaded(loaded):
+        await on_redis_msg.on_configuration_loaded(loaded.appliances)
+        loaded.redis_gateway.create_tasks(
+            loop,
+            on_redis_msg.on_appliance_updated,
+            on_redis_msg.on_performer_updated,
+        )
+
+    await resources.start(on_loaded)
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await resources.stop()
+
+
 if __name__ == "__main__":
     options, _ = home.options.parser().parse_args()
     if options.configuration_file:
@@ -258,28 +337,4 @@ if __name__ == "__main__":
     )
     logging.config.dictConfig(configuration)
 
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    resources = home.builder.listener.Resources(
-        options.project_dir,
-        options.redis_host,
-        options.redis_port,
-        options.prometheus_exporter_node_name,
-        options.prometheus_exporter_other_nodes_names,
-    )
-
-    on_redis_msg = OnRedisMsg(
-        resources,
-        options.prometheus_exporter_pushgateway_host,
-        options.prometheus_exporter_pushgateway_port,
-        options.prometheus_exporter_job_name,
-    )
-
-    on_redis_msg.delete_job_wide_group()
-    loop.run_until_complete(resources.redis_gateway.connect())
-    resources.redis_gateway.create_tasks(
-        loop,
-        on_redis_msg.on_appliance_updated,
-        on_redis_msg.on_performer_updated,
-    )
-    loop.run_forever()
+    asyncio.run(main(options))
