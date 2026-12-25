@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Maja Massarini
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """The exporter follows the configuration the brain publishes.
 
 When a new revision removes an appliance, or changes its type, its

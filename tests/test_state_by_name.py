@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Maja Massarini
+# SPDX-License-Identifier: AGPL-3.0-only
+
 """The state is exported by name only (OnRedisMsg.on_appliance_updated).
 
 A new state in automate-home must only add a value: there is no numeric
