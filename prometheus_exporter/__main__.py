@@ -287,8 +287,8 @@ async def main(options):
     publishes it in Redis: no configuration file is read."""
     resources = home.builder.listener.BrainResources(
         None,
-        options.redis_host,
-        options.redis_port,
+        # with Redis's password, from REDIS_PASSWORD (homino#211)
+        home.redis.server.of(options),
         options.prometheus_exporter_node_name,
         options.prometheus_exporter_other_nodes_names,
         options.my_node_name,
