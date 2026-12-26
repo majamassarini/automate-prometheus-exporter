@@ -35,7 +35,7 @@ prometheus-exporter = "prometheus_exporter.__main__:main"
 dev = [
     "flake8",
     "flake8-pyproject",
-    "black",
+    "black==26.10.1",
     "mypy",
     "coverage",
 ]
